@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,20 @@ import (
 	"go.bug.st/serial"
 )
 
+// serialPort defines the minimal serial port operations required by SerialATTransport.
+type serialPort interface {
+	Read(p []byte) (int, error)
+	Write(p []byte) (int, error)
+	Close() error
+	ResetInputBuffer() error
+	SetReadTimeout(t time.Duration) error
+}
+
+var (
+	serialOpenFn  = serial.Open
+	openRawPortFn = openRawPort
+)
+
 // ATTransport abstracts the serial command/response transport for the AT ASCII protocol.
 type ATTransport interface {
 	SendCommand(cmd string, timeout time.Duration) ([]string, error)
@@ -20,9 +35,9 @@ type ATTransport interface {
 	PortName() string
 }
 
-// SerialATTransport implements ATTransport over a physical USB CDC-ACM or virtual PTY serial port.
+// SerialATTransport implements ATTransport over a physical USB CDC-ACM, raw character device, or virtual PTY serial port.
 type SerialATTransport struct {
-	port serial.Port
+	port serialPort
 	path string
 	mu   sync.Mutex
 }
@@ -39,6 +54,9 @@ func AutoDiscoverPort() (string, error) {
 }
 
 // OpenAT opens a serial connection to the specified port path at 115200 8N1.
+// If standard TTY opening fails with ENOTTY / InvalidSerialPort (such as a raw
+// /dev/tty.hsm* character device), it falls back to opening the device file directly.
+// Permission errors (EACCES / os.ErrPermission) are never masked.
 func OpenAT(portPath string) (*SerialATTransport, error) {
 	mode := &serial.Mode{
 		BaudRate: 115200,
@@ -47,15 +65,63 @@ func OpenAT(portPath string) (*SerialATTransport, error) {
 		StopBits: serial.OneStopBit,
 	}
 
-	p, err := serial.Open(portPath, mode)
-	if err != nil {
+	p, err := serialOpenFn(portPath, mode)
+	if err == nil {
+		return &SerialATTransport{
+			port: p,
+			path: portPath,
+		}, nil
+	}
+
+	if isPermissionError(err) {
 		return nil, fmt.Errorf("failed to open serial port %s: %w", portPath, err)
 	}
 
-	return &SerialATTransport{
-		port: p,
-		path: portPath,
-	}, nil
+	if shouldFallbackToRawPort(portPath, err) {
+		rawPort, rawErr := openRawPortFn(portPath)
+		if rawErr == nil {
+			return &SerialATTransport{
+				port: rawPort,
+				path: portPath,
+			}, nil
+		}
+		return nil, fmt.Errorf("failed to open serial port %s (raw fallback: %w): %w", portPath, rawErr, err)
+	}
+
+	return nil, fmt.Errorf("failed to open serial port %s: %w", portPath, err)
+}
+
+func isPermissionError(err error) bool {
+	if errors.Is(err, os.ErrPermission) {
+		return true
+	}
+	var portErr serial.PortError
+	if errors.As(err, &portErr) && portErr.Code() == serial.PermissionDenied {
+		return true
+	}
+	var portErrPtr *serial.PortError
+	if errors.As(err, &portErrPtr) && portErrPtr != nil && portErrPtr.Code() == serial.PermissionDenied {
+		return true
+	}
+	return false
+}
+
+func shouldFallbackToRawPort(portPath string, err error) bool {
+	if isRawDeviceFallbackErr(err) {
+		return true
+	}
+	var portErr serial.PortError
+	if errors.As(err, &portErr) && portErr.Code() == serial.InvalidSerialPort {
+		return true
+	}
+	var portErrPtr *serial.PortError
+	if errors.As(err, &portErrPtr) && portErrPtr != nil && portErrPtr.Code() == serial.InvalidSerialPort {
+		return true
+	}
+	if strings.HasPrefix(portPath, "/dev/tty.hsm") && !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	return false
 }
 
 // Close closes the underlying serial connection.
