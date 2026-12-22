@@ -49,6 +49,11 @@ func ExtractBLEAddressFromPort(portPath string) string {
 		rem = base
 	}
 
+	// Strip trailing -debug suffix (case-insensitive) before checking hex serials
+	if strings.HasSuffix(strings.ToLower(rem), "-debug") {
+		rem = rem[:len(rem)-len("-debug")]
+	}
+
 	// Remove trailing interface digit if present (e.g. 1 or 3)
 	if len(rem) > 1 && (rem[len(rem)-1] >= '0' && rem[len(rem)-1] <= '9') {
 		candidate := rem[:len(rem)-1]
@@ -87,6 +92,11 @@ func PortPriority(name string) int {
 		score += 15
 	}
 
+	// Strongly demote debug console nodes (e.g. /dev/tty.hsm<serial>-debug)
+	if strings.HasSuffix(lower, "-debug") {
+		score -= 100
+	}
+
 	// Prioritize suffix 3 (dedicated AT data channel)
 	if strings.HasSuffix(lower, "3") {
 		score += 100
@@ -122,22 +132,42 @@ var enumerateDonglesFn = defaultEnumerateDongles
 
 // scanHSMDevNodes checks for custom /dev/tty.hsm* nodes registered by nrf52840-hsm-kmod
 func scanHSMDevNodes() ([]domain.DiscoveredDongle, error) {
-	matches, err := filepath.Glob("/dev/tty.hsm*")
+	return scanHSMDevNodesFromGlob("/dev/tty.hsm*")
+}
+
+func scanHSMDevNodesFromGlob(pattern string) ([]domain.DiscoveredDongle, error) {
+	matches, err := filepath.Glob(pattern)
 	if err != nil || len(matches) == 0 {
 		return nil, nil
 	}
 
+	seen := make(map[string]bool)
 	groups := make(map[string][]string)
 	var bleOrder []string
 	for _, m := range matches {
-		ble := ExtractBLEAddressFromPort(m)
+		// Skip bare tty.hsm convenience symlink/node if present
+		if filepath.Base(m) == "tty.hsm" {
+			continue
+		}
+
+		// Resolve symlinks and skip dangling symlinks
+		resolved, err := filepath.EvalSymlinks(m)
+		if err != nil {
+			continue
+		}
+		if seen[resolved] {
+			continue
+		}
+		seen[resolved] = true
+
+		ble := ExtractBLEAddressFromPort(resolved)
 		if ble == "" {
 			ble = "DEFAULT"
 		}
 		if _, exists := groups[ble]; !exists {
 			bleOrder = append(bleOrder, ble)
 		}
-		groups[ble] = append(groups[ble], m)
+		groups[ble] = append(groups[ble], resolved)
 	}
 
 	var results []domain.DiscoveredDongle

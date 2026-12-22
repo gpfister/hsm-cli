@@ -96,6 +96,14 @@ func TestExtractBLEAddressFromPort(t *testing.T) {
 		{"/dev/tty.hsmF4CE368F12AB0", "F4CE368F12AB"},
 		{"/dev/tty.hsmF4CE368F12AB1", "F4CE368F12AB"},
 		{"/dev/tty.hsmFD54E793A75540C90", "FD54E793A75540C9"},
+		{"/dev/tty.hsmF4CE368F12AB", "F4CE368F12AB"},
+		{"/dev/tty.hsmF4CE368F12AB-debug", "F4CE368F12AB"},
+		{"/dev/tty.hsmF4CE368F12AB-DEBUG", "F4CE368F12AB"},
+		{"/dev/tty.hsmFD54E793A75540C9-debug", "FD54E793A75540C9"},
+		{"/dev/tty.hsm", ""},
+		{"/dev/tty.hsm-debug", ""},
+		{"/dev/tty.hsmDEFAULT", ""},
+		{"/dev/tty.hsmDEFAULT-debug", ""},
 		{"/dev/tty.usbmodem31424103", ""}, // Location ID, not 12/16 hex chars
 		{"/dev/ttyUSB0", ""},
 		{"COM3", ""},
@@ -436,5 +444,105 @@ func TestFindDonglePortsTargeting_PrioritizedPorts(t *testing.T) {
 	}
 	if ports[1] != "/dev/tty.usbmodemF4CE368F12AB1" {
 		t.Errorf("expected console port with suffix 1 second, got %s", ports[1])
+	}
+}
+
+func TestPortPriority_HSMRoleNaming(t *testing.T) {
+	cases := []struct {
+		data    string
+		console string
+	}{
+		{"/dev/tty.hsmF4CE368F12AB", "/dev/tty.hsmF4CE368F12AB-debug"},
+		{"/dev/tty.hsmF4CE368F12A1", "/dev/tty.hsmF4CE368F12A1-debug"},
+		{"/dev/tty.hsmF4CE368F12AB", "/dev/tty.hsmF4CE368F12AB-DEBUG"},
+		{"/dev/tty.hsmDEFAULT", "/dev/tty.hsmDEFAULT-debug"},
+	}
+
+	for _, tc := range cases {
+		dataScore := PortPriority(tc.data)
+		consoleScore := PortPriority(tc.console)
+		if dataScore <= consoleScore {
+			t.Errorf("expected %s (%d) > %s (%d)", tc.data, dataScore, tc.console, consoleScore)
+		}
+
+		ports := []string{tc.console, tc.data}
+		SortPortsByPriority(ports)
+		if ports[0] != tc.data || ports[1] != tc.console {
+			t.Errorf("SortPortsByPriority(%v) = %v, expected [%s %s]", []string{tc.console, tc.data}, ports, tc.data, tc.console)
+		}
+	}
+}
+
+func TestScanHSMDevNodesFromGlob(t *testing.T) {
+	tmpDir := t.TempDir()
+	dataNode := filepath.Join(tmpDir, "tty.hsmF4CE368F12AB")
+	debugNode := filepath.Join(tmpDir, "tty.hsmF4CE368F12AB-debug")
+	bareSymlink := filepath.Join(tmpDir, "tty.hsm")
+	aliasSymlink := filepath.Join(tmpDir, "tty.hsm-alias")
+	danglingSymlink := filepath.Join(tmpDir, "tty.hsmDEAD99999999")
+
+	if err := os.WriteFile(dataNode, nil, 0600); err != nil {
+		t.Fatalf("failed to create data node: %v", err)
+	}
+	if err := os.WriteFile(debugNode, nil, 0600); err != nil {
+		t.Fatalf("failed to create debug node: %v", err)
+	}
+	if err := os.Symlink(dataNode, bareSymlink); err != nil {
+		t.Fatalf("failed to create bare symlink: %v", err)
+	}
+	if err := os.Symlink(dataNode, aliasSymlink); err != nil {
+		t.Fatalf("failed to create alias symlink: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(tmpDir, "nonexistent"), danglingSymlink); err != nil {
+		t.Fatalf("failed to create dangling symlink: %v", err)
+	}
+
+	dongles, err := scanHSMDevNodesFromGlob(filepath.Join(tmpDir, "tty.hsm*"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(dongles) != 1 {
+		t.Fatalf("expected 1 deduplicated dongle, got %d: %+v", len(dongles), dongles)
+	}
+
+	d := dongles[0]
+	if d.Serial != "F4CE368F12AB" {
+		t.Errorf("Serial = %q, expected F4CE368F12AB", d.Serial)
+	}
+	if filepath.Base(d.DataPort) != "tty.hsmF4CE368F12AB" {
+		t.Errorf("DataPort = %q, expected base tty.hsmF4CE368F12AB", d.DataPort)
+	}
+	if filepath.Base(d.ConsolePort) != "tty.hsmF4CE368F12AB-debug" {
+		t.Errorf("ConsolePort = %q, expected base tty.hsmF4CE368F12AB-debug", d.ConsolePort)
+	}
+}
+
+func TestScanHSMDevNodesFromGlob_DefaultFallback(t *testing.T) {
+	tmpDir := t.TempDir()
+	dataNode := filepath.Join(tmpDir, "tty.hsmDEFAULT")
+	debugNode := filepath.Join(tmpDir, "tty.hsmDEFAULT-debug")
+
+	if err := os.WriteFile(dataNode, nil, 0600); err != nil {
+		t.Fatalf("failed to create default data node: %v", err)
+	}
+	if err := os.WriteFile(debugNode, nil, 0600); err != nil {
+		t.Fatalf("failed to create default debug node: %v", err)
+	}
+
+	dongles, err := scanHSMDevNodesFromGlob(filepath.Join(tmpDir, "tty.hsm*"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(dongles) != 1 {
+		t.Fatalf("expected 1 dongle, got %d: %+v", len(dongles), dongles)
+	}
+	if dongles[0].Serial != "DEFAULT" {
+		t.Errorf("Serial = %q, expected DEFAULT", dongles[0].Serial)
+	}
+	if filepath.Base(dongles[0].DataPort) != "tty.hsmDEFAULT" {
+		t.Errorf("DataPort = %q, expected base tty.hsmDEFAULT", dongles[0].DataPort)
+	}
+	if filepath.Base(dongles[0].ConsolePort) != "tty.hsmDEFAULT-debug" {
+		t.Errorf("ConsolePort = %q, expected base tty.hsmDEFAULT-debug", dongles[0].ConsolePort)
 	}
 }
