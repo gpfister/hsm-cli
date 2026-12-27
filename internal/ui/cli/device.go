@@ -13,8 +13,11 @@ import (
 	"github.com/gpfister/nrf52840-hsm-cli/internal/domain"
 	"github.com/gpfister/nrf52840-hsm-cli/internal/infra/serial"
 	"github.com/gpfister/nrf52840-hsm-cli/internal/usecases"
+	"github.com/gpfister/nrf52840-hsm-cli/internal/version"
 	"github.com/spf13/cobra"
 )
+
+var enumerateDongles = serial.EnumerateDongles
 
 func newDeviceCmd() *cobra.Command {
 	deviceCmd := &cobra.Command{
@@ -35,7 +38,7 @@ func newDeviceCmd() *cobra.Command {
 }
 
 func runDeviceList(jsonOutput bool) error {
-	dongles, err := serial.EnumerateDongles()
+	dongles, err := enumerateDongles()
 	if err != nil {
 		return fmt.Errorf("failed to enumerate devices: %w", err)
 	}
@@ -74,6 +77,13 @@ func runDeviceList(jsonOutput bool) error {
 			fmt.Printf("No HSM USB keys detected matching %q.\n", target)
 		} else {
 			fmt.Println("No HSM USB keys detected.")
+		}
+		return nil
+	}
+
+	if !version.IsDebug() {
+		for _, d := range dongles {
+			fmt.Printf("%s %s\n", d.DataPort, d.Serial)
 		}
 		return nil
 	}

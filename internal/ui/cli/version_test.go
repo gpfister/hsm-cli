@@ -78,3 +78,30 @@ func TestCLI_NoRootVersionFlag(t *testing.T) {
 		t.Fatalf("expected -v persistent shorthand flag not to be registered on rootCmd")
 	}
 }
+
+func TestVersion_IsDebug(t *testing.T) {
+	origBuildMode := version.BuildMode
+	t.Cleanup(func() {
+		version.BuildMode = origBuildMode
+	})
+
+	cases := []struct {
+		mode string
+		want bool
+	}{
+		{"prod", false},
+		{"PROD", false},
+		{"", false},
+		{"release", false},
+		{"debug", true},
+		{"DEBUG", true},
+		{" debug ", true},
+	}
+
+	for _, tc := range cases {
+		version.BuildMode = tc.mode
+		if got := version.IsDebug(); got != tc.want {
+			t.Errorf("BuildMode=%q: IsDebug() = %v, want %v", tc.mode, got, tc.want)
+		}
+	}
+}

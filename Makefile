@@ -13,16 +13,18 @@ UNAME_S := $(shell uname -s)
 VERSION := $(shell git describe --tags --always 2>/dev/null || echo dev)
 COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_DATE := $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
-VERSION_LDFLAGS := -X github.com/gpfister/nrf52840-hsm-cli/internal/version.Version=$(VERSION) -X github.com/gpfister/nrf52840-hsm-cli/internal/version.Commit=$(COMMIT) -X github.com/gpfister/nrf52840-hsm-cli/internal/version.BuildDate=$(BUILD_DATE)
+BUILD_MODE ?= prod
+VERSION_LDFLAGS := -X github.com/gpfister/nrf52840-hsm-cli/internal/version.Version=$(VERSION) -X github.com/gpfister/nrf52840-hsm-cli/internal/version.Commit=$(COMMIT) -X github.com/gpfister/nrf52840-hsm-cli/internal/version.BuildDate=$(BUILD_DATE) -X github.com/gpfister/nrf52840-hsm-cli/internal/version.BuildMode=$(BUILD_MODE)
 
-.PHONY: help all build build-all test clean
+.PHONY: help all build build-debug build-all test clean
 
 help:
 	@echo "=================================================================="
 	@echo "                    gphsm CLI Build Automation                    "
 	@echo "=================================================================="
 	@echo "Targets:"
-	@echo "  make build          Build '$(BINARY_NAME)' (CGO_ENABLED=1 on macOS, CGO_ENABLED=0 on Linux/Windows)"
+	@echo "  make build          Build '$(BINARY_NAME)' (prod mode; CGO_ENABLED=1 on macOS, CGO_ENABLED=0 on Linux/Windows)"
+	@echo "  make build-debug    Build '$(BINARY_NAME)' in debug mode (BUILD_MODE=debug)"
 	@echo "  make build-all      Cross-compile for darwin/linux/windows (arm64 & amd64)"
 	@echo "  make test           Run unit tests"
 	@echo "  make clean          Remove compiled binaries"
@@ -40,6 +42,9 @@ else
 	CGO_ENABLED=0 go build -ldflags="-s -w $(VERSION_LDFLAGS)" -o $(BIN_DIR)/$(BINARY_NAME) $(SRC_PKG)
 endif
 	@echo "[SUCCESS] Host binary generated: $(BIN_DIR)/$(BINARY_NAME)"
+
+build-debug:
+	@$(MAKE) build BUILD_MODE=debug
 
 build-all:
 	@mkdir -p $(BIN_DIR)

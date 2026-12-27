@@ -13,7 +13,13 @@ var (
 	Version   = "dev"
 	Commit    = "unknown"
 	BuildDate = "unknown"
+	BuildMode = "prod"
 )
+
+// IsDebug reports whether the binary was built in debug mode.
+func IsDebug() bool {
+	return strings.EqualFold(strings.TrimSpace(BuildMode), "debug")
+}
 
 // Info holds resolved version and build metadata.
 type Info struct {
